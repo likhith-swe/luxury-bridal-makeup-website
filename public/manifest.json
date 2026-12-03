@@ -1,0 +1,9 @@
+{
+  "name": "Atelier Bridal — Studio Skin & Prep",
+  "short_name": "Atelier Bridal",
+  "description": "Private studio-issued bridal skin prep & consultation portal.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#fafaf9",
+  "theme_color": "#1c1917"
+}
