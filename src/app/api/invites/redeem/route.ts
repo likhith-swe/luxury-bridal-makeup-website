@@ -32,6 +32,17 @@ export async function POST(request: Request) {
   }
 
   const { code, email } = parsed.data;
+
+  // Demo mode when Supabase is not yet configured
+  if (!process.env.NEXT_PUBLIC_SUPABASE_URL) {
+    if (code === "DEMO-BRIDE-2026" && email.toLowerCase() === "demo@atelierbridal.com") {
+      return NextResponse.json({
+        message: "Demo mode: use verification code 123456.",
+      });
+    }
+    return NextResponse.json({ error: GENERIC_ERROR }, { status: 400 });
+  }
+
   const codeHash = hashInviteCode(code);
 
   const codeLimit = checkRateLimit(`redeem:code:${codeHash}`, 5, 15 * 60 * 1000);
