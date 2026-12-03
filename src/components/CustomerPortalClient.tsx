@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CONSENT_DEFINITIONS, type ConsentType } from "@/lib/consents";
 import { matchCatalogProducts } from "@/lib/catalog/catalog";
 import { buildPrepPlan } from "@/lib/prep/plan";
@@ -13,6 +13,7 @@ interface Props {
 }
 
 type Tab = "scan" | "analysis" | "prep" | "consent";
+type Angle = "front" | "left" | "right";
 
 export default function CustomerPortalClient({
   customerName,
@@ -27,12 +28,13 @@ export default function CustomerPortalClient({
     ai_improvement: false,
   });
 
-  const [anglesCaptured, setAnglesCaptured] = useState<Record<"front" | "left" | "right", boolean>>({
-    front: false,
-    left: false,
-    right: false,
-  });
-  const [scanDone, setScanDone] = useState(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [cameraActive, setCameraActive] = useState(false);
+  const [currentAngle, setCurrentAngle] = useState<Angle>("front");
+  const [capturedPhotos, setCapturedPhotos] = useState<Partial<Record<Angle, string>>>({});
+  const [analyzing, setAnalyzing] = useState(false);
+  const [analyzeStep, setAnalyzeStep] = useState("");
 
   const [allergies, setAllergies] = useState<string[]>([]);
   const [allergyInput, setAllergyInput] = useState("");
@@ -47,11 +49,81 @@ export default function CustomerPortalClient({
 
   const prepPlan = buildPrepPlan(eventDate, "combination");
 
-  function handleCaptureAngle(angle: "front" | "left" | "right") {
-    const next = { ...anglesCaptured, [angle]: true };
-    setAnglesCaptured(next);
-    if (next.front && next.left && next.right) {
-      setScanDone(true);
+  useEffect(() => {
+    if (activeTab !== "scan" || !consents.photo_processing) {
+      return;
+    }
+
+    let stream: MediaStream | null = null;
+    let cancelled = false;
+
+    async function startCamera() {
+      try {
+        setCameraError(null);
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: "user", width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: false,
+        });
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          setCameraActive(true);
+        }
+      } catch {
+        setCameraError(
+          "Camera permission was denied or unavailable. You can still use the demo capture buttons below."
+        );
+        setCameraActive(false);
+      }
+    }
+
+    void startCamera();
+
+    return () => {
+      cancelled = true;
+      if (stream) {
+        stream.getTracks().forEach((t) => t.stop());
+      }
+      setCameraActive(false);
+    };
+  }, [activeTab, consents.photo_processing]);
+
+  function handleSnapPhoto() {
+    let dataUrl = "captured";
+    if (videoRef.current && cameraActive) {
+      const video = videoRef.current;
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.min(video.videoWidth || 640, 1600);
+      canvas.height = Math.min(video.videoHeight || 480, 1600);
+      const ctx = canvas.getContext("2d");
+      if (ctx) {
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        dataUrl = canvas.toDataURL("image/jpeg", 0.85);
+      }
+    }
+
+    const next = { ...capturedPhotos, [currentAngle]: dataUrl };
+    setCapturedPhotos(next);
+
+    if (currentAngle === "front") setCurrentAngle("left");
+    else if (currentAngle === "left") setCurrentAngle("right");
+    else {
+      // All 3 angles captured — run analyzing UX
+      setAnalyzing(true);
+      setAnalyzeStep("Analysing skin depth, undertone & visible concerns...");
+      setTimeout(() => {
+        setAnalyzeStep("Matching Dior, Chanel, NARS & Charlotte Tilbury shades...");
+      }, 900);
+      setTimeout(() => {
+        setAnalyzeStep("Building your event-date prep plan...");
+      }, 1800);
+      setTimeout(() => {
+        setAnalyzing(false);
+        setActiveTab("analysis");
+      }, 2600);
     }
   }
 
@@ -64,16 +136,39 @@ export default function CustomerPortalClient({
     setAllergyInput("");
   }
 
+  function handleDownloadCalendar() {
+    const dt = eventDate.replace(/-/g, "");
+    const ics = [
+      "BEGIN:VCALENDAR",
+      "VERSION:2.0",
+      "PRODID:-//Atelier Bridal//Skin Prep//EN",
+      "BEGIN:VEVENT",
+      `DTSTART;VALUE=DATE:${dt}`,
+      `SUMMARY:${eventType} — Bridal Makeup & Touch-Up Kit Ready`,
+      "DESCRIPTION:Hydrate well (2.5L/day) and follow your gentle AM/PM prep plan.",
+      "END:VEVENT",
+      "END:VCALENDAR",
+    ].join("\r\n");
+
+    const blob = new Blob([ics], { type: "text/calendar;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `bridal-prep-${eventDate}.ics`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
   return (
-    <div className="mt-8 space-y-6">
+    <div className="mt-6 space-y-6">
       {/* Booking Summary */}
-      <section className="rounded-xl border border-stone-200 bg-white p-6 shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-4">
+      <section className="rounded-xl border border-stone-200 bg-white p-5 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <p className="text-xs uppercase tracking-widest text-stone-500">
               Your Event Booking
             </p>
-            <h2 className="mt-1 font-serif text-xl font-semibold text-stone-900">
+            <h2 className="mt-1 font-serif text-lg sm:text-xl font-semibold text-stone-900">
               {eventType} — {eventDate}
             </h2>
           </div>
@@ -83,24 +178,24 @@ export default function CustomerPortalClient({
         </div>
       </section>
 
-      {/* Navigation Tabs */}
-      <nav className="flex flex-wrap gap-2 border-b border-stone-200 pb-3">
+      {/* Mobile-friendly Navigation Tabs */}
+      <nav className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap border-b border-stone-200 pb-3">
         {(
           [
-            ["scan", "1. Guided Face Scan"],
-            ["analysis", "2. AI Shade & Catalog Match"],
-            ["prep", "3. Prep Plan & Water Tracker"],
-            ["consent", "4. Privacy & Consents"],
+            ["scan", "1. Face Scan"],
+            ["analysis", "2. Shade Match"],
+            ["prep", "3. Prep & Water"],
+            ["consent", "4. Privacy"],
           ] as const
         ).map(([id, label]) => (
           <button
             key={id}
             type="button"
             onClick={() => setActiveTab(id)}
-            className={`rounded-md px-4 py-2 text-sm font-medium transition ${
+            className={`rounded-md px-3 py-2.5 text-xs sm:text-sm font-medium transition ${
               activeTab === id
                 ? "bg-stone-900 text-white"
-                : "bg-white text-stone-700 hover:bg-stone-100"
+                : "bg-white text-stone-700 hover:bg-stone-100 border border-stone-200 sm:border-0"
             }`}
           >
             {label}
@@ -108,57 +203,74 @@ export default function CustomerPortalClient({
         ))}
       </nav>
 
-      {/* Tab 1: Guided Face Scan */}
+      {/* Tab 1: Live Mobile-First Guided Face Scan */}
       {activeTab === "scan" && (
-        <section className="rounded-xl border border-stone-200 bg-white p-6 space-y-5">
+        <section className="rounded-xl border border-stone-200 bg-white p-5 space-y-4">
           <div>
             <h3 className="font-serif text-lg font-semibold text-stone-900">
-              Guided 3-Angle Face Capture
+              Guided 3-Angle Face Scan
             </h3>
             <p className="mt-1 text-sm text-stone-600">
-              Stand facing natural window light. Remove glasses, tie hair back, and use no makeup or filters.
+              Face natural window light. Remove glasses, tie hair back, no makeup or filters.
             </p>
           </div>
 
           {!consents.photo_processing ? (
             <div className="rounded-md border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-              Please enable the required Photo Processing consent in the Privacy &amp; Consents tab before capturing.
+              Please enable Photo Processing consent in the Privacy tab before scanning.
+            </div>
+          ) : analyzing ? (
+            <div className="flex flex-col items-center justify-center rounded-xl border border-stone-200 bg-stone-50 py-16 text-center">
+              <div className="h-10 w-10 animate-spin rounded-full border-2 border-stone-300 border-t-stone-900" />
+              <p className="mt-4 text-sm font-medium text-stone-900">{analyzeStep}</p>
             </div>
           ) : (
-            <div className="grid gap-4 sm:grid-cols-3">
-              {(["front", "left", "right"] as const).map((angle) => (
-                <div
-                  key={angle}
-                  className="flex flex-col items-center justify-between rounded-lg border border-stone-200 bg-stone-50 p-4 text-center"
-                >
-                  <p className="text-xs font-medium uppercase tracking-wider text-stone-500">
-                    {angle} Profile
-                  </p>
-                  <div className="my-4 flex h-24 w-24 items-center justify-center rounded-full border-2 border-dashed border-stone-300 text-xs text-stone-500">
-                    {anglesCaptured[angle] ? "Captured ✓" : "Ready"}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleCaptureAngle(angle)}
-                    className="w-full rounded-md bg-stone-900 px-3 py-2 text-xs font-medium text-white hover:bg-stone-800"
-                  >
-                    {anglesCaptured[angle] ? "Retake" : `Capture ${angle}`}
-                  </button>
+            <div className="space-y-4">
+              <div className="relative mx-auto aspect-[3/4] max-w-sm overflow-hidden rounded-2xl bg-stone-900">
+                <video
+                  ref={videoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  className="h-full w-full object-cover scale-x-[-1]"
+                />
+                {/* Face Guide Overlay */}
+                <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
+                  <div className="h-56 w-44 rounded-full border-2 border-dashed border-white/80" />
+                  <span className="mt-3 rounded-full bg-black/60 px-3 py-1 text-xs font-medium uppercase tracking-wider text-white">
+                    Pose: {currentAngle} profile
+                  </span>
                 </div>
-              ))}
-            </div>
-          )}
+              </div>
 
-          {scanDone && (
-            <div className="flex items-center justify-between rounded-md border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
-              <span>All 3 angles captured &amp; EXIF-stripped. Ready for shade matching!</span>
-              <button
-                type="button"
-                onClick={() => setActiveTab("analysis")}
-                className="rounded-md bg-emerald-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700"
-              >
-                View Results →
-              </button>
+              {cameraError && (
+                <p className="text-center text-xs text-amber-700">{cameraError}</p>
+              )}
+
+              <div className="flex justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={handleSnapPhoto}
+                  className="w-full max-w-sm rounded-full bg-stone-900 px-6 py-3 text-sm font-medium text-white hover:bg-stone-800"
+                >
+                  Capture {currentAngle.toUpperCase()} Photo
+                </button>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 text-center text-xs">
+                {(["front", "left", "right"] as const).map((a) => (
+                  <div
+                    key={a}
+                    className={`rounded-md border p-2 ${
+                      capturedPhotos[a]
+                        ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                        : "border-stone-200 bg-stone-50 text-stone-500"
+                    }`}
+                  >
+                    {a.toUpperCase()} {capturedPhotos[a] ? "✓" : ""}
+                  </div>
+                ))}
+              </div>
             </div>
           )}
         </section>
@@ -167,7 +279,7 @@ export default function CustomerPortalClient({
       {/* Tab 2: AI Skin Analysis & Luxury Catalog Match */}
       {activeTab === "analysis" && (
         <section className="space-y-6">
-          <div className="rounded-xl border border-stone-200 bg-white p-6">
+          <div className="rounded-xl border border-stone-200 bg-white p-5">
             <div className="flex items-center justify-between">
               <h3 className="font-serif text-lg font-semibold text-stone-900">
                 Cosmetic Skin Profile ({customerName})
@@ -199,8 +311,7 @@ export default function CustomerPortalClient({
             </p>
           </div>
 
-          {/* Allergy Filter */}
-          <div className="rounded-xl border border-stone-200 bg-white p-6">
+          <div className="rounded-xl border border-stone-200 bg-white p-5">
             <h4 className="text-sm font-medium text-stone-900">
               Allergy &amp; Sensitivity Filter
             </h4>
@@ -235,7 +346,6 @@ export default function CustomerPortalClient({
             )}
           </div>
 
-          {/* Matched Luxury Products */}
           <div className="grid gap-4 sm:grid-cols-2">
             {matchedProducts.map(({ product, lowStockWarning, patchTestReminder, budgetAlternative }) => (
               <div key={product.id} className="rounded-xl border border-stone-200 bg-white p-5">
@@ -269,16 +379,27 @@ export default function CustomerPortalClient({
         </section>
       )}
 
-      {/* Tab 3: Prep Plan & Daily Tracker */}
+      {/* Tab 3: Prep Plan, Water Tracker & Calendar */}
       {activeTab === "prep" && (
         <section className="space-y-6">
-          <div className="rounded-xl border border-stone-200 bg-white p-6">
-            <h3 className="font-serif text-lg font-semibold text-stone-900">
-              Daily Hydration &amp; Check-In
-            </h3>
-            <p className="mt-1 text-sm text-stone-600">
-              Target: ~2.5L water/day, adjusted to your comfort.
-            </p>
+          <div className="rounded-xl border border-stone-200 bg-white p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="font-serif text-lg font-semibold text-stone-900">
+                  Daily Hydration &amp; Calendar
+                </h3>
+                <p className="mt-1 text-sm text-stone-600">
+                  Target: ~2.5L water/day, adjusted to your comfort.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleDownloadCalendar}
+                className="rounded-md border border-stone-300 bg-white px-3 py-2 text-xs font-medium text-stone-800 hover:bg-stone-100"
+              >
+                + Add Event to Calendar (.ics)
+              </button>
+            </div>
             <div className="mt-4 flex items-center gap-4">
               <button
                 type="button"
@@ -300,7 +421,7 @@ export default function CustomerPortalClient({
             </div>
           </div>
 
-          <div className="rounded-xl border border-stone-200 bg-white p-6 space-y-4">
+          <div className="rounded-xl border border-stone-200 bg-white p-5 space-y-4">
             <h3 className="font-serif text-lg font-semibold text-stone-900">
               Event-Date Skin Prep Plan
             </h3>
@@ -334,7 +455,7 @@ export default function CustomerPortalClient({
 
       {/* Tab 4: Privacy & Consents */}
       {activeTab === "consent" && (
-        <section className="rounded-xl border border-stone-200 bg-white p-6 space-y-4">
+        <section className="rounded-xl border border-stone-200 bg-white p-5 space-y-4">
           <h3 className="font-serif text-lg font-semibold text-stone-900">
             Privacy &amp; Consent Settings
           </h3>
